@@ -5,6 +5,12 @@ const vscode = require('vscode')
 
 const boards = [
   { id: 'canmv-k230', label: 'CanMV K230', extensions: ['kendryte747.canmv-vscode', 'ms-pyright.pyright'] },
+  {
+    id: 'bpi-sm10',
+    label: 'Banana Pi BPI-SM10',
+    description: 'SpacemiT K3',
+    extensions: ['eclipse-cdt.cdt-gdb-vscode', 'jmwerk.sftpresso'],
+  },
 ]
 const selectionKey = 'ruyi.board.selection'
 const switchCommand = 'ruyi.board.switch'
@@ -24,39 +30,34 @@ function activate(context) {
   const status = vscode.window.createStatusBarItem('workspaceBoards', vscode.StatusBarAlignment.Left, 101)
   status.name = vscode.l10n.t('Workspace Boards')
   const getSelection = () => context.workspaceState.get(selectionKey, [])
+  const savedBoards = ids => ids.map(id => boards.find(board => board.id === id)).filter(Boolean)
 
   function refreshStatus() {
     if (!vscode.workspace.workspaceFolders?.length) {
       status.text = `$(circuit-board) ${vscode.l10n.t('Boards: Open Folder...')}`
-      status.tooltip = vscode.l10n.t('Open a workspace folder before selecting boards.')
+      status.tooltip = vscode.l10n.t('Open a workspace folder before selecting a board.')
       status.command = 'vscode.openFolder'
     } else {
-      const selected = getSelection()
-      const names = boards.filter(board => selected.includes(board.id)).map(board => board.label)
-      let label = vscode.l10n.t('Select Boards')
-      if (names.length === 1) {
-        label = vscode.l10n.t('Board: {0}', names[0])
-      } else if (names.length > 1) {
-        label = vscode.l10n.t('Boards: {0} +{1}', names[0], names.length - 1)
-      }
+      const [current] = savedBoards(getSelection())
+      const label = current ? vscode.l10n.t('Board: {0}', current.label) : vscode.l10n.t('Select Board')
       status.text = `$(circuit-board) ${label} $(chevron-down)`
-      status.tooltip = names.length
-        ? vscode.l10n.t('Change workspace boards (selected: {0})', names.join(', '))
-        : vscode.l10n.t('Select workspace boards (none selected)')
+      status.tooltip = current
+        ? vscode.l10n.t('Change workspace board (selected: {0})', current.label)
+        : vscode.l10n.t('Select workspace board (none selected)')
       status.command = switchCommand
     }
     status.accessibilityInformation = { label: status.tooltip, role: 'button' }
   }
 
   let busy = false
-  context.subscriptions.push(vscode.commands.registerCommand(switchCommand, async () => {
+  async function switchBoard(migrate) {
     if (busy) {
       return
     }
     busy = true
     try {
       if (!vscode.workspace.workspaceFolders?.length) {
-        void vscode.window.showInformationMessage(vscode.l10n.t('Open a workspace folder before selecting boards.'))
+        void vscode.window.showInformationMessage(vscode.l10n.t('Open a workspace folder before selecting a board.'))
         return
       }
       const commands = await vscode.commands.getCommands(true)
@@ -66,17 +67,29 @@ function activate(context) {
       }
 
       const previous = getSelection()
-      const selected = await vscode.window.showQuickPick(boards.map(board => ({ ...board, picked: previous.includes(board.id) })), {
-        canPickMany: true,
-        title: vscode.l10n.t('Workspace Boards'),
-        placeHolder: vscode.l10n.t('Select workspace boards, or clear all to disable their extensions'),
-      })
+      const before = savedBoards(previous)
+      let selected = before[0]
+      if (!migrate) {
+        const items = boards.map(board => ({ ...board, iconPath: board === selected ? new vscode.ThemeIcon('check') : undefined }))
+        if (selected) {
+          items.push({
+            label: vscode.l10n.t('Clear Board Selection'),
+            description: vscode.l10n.t('Disable board extensions in this workspace'),
+          })
+        }
+        selected = await vscode.window.showQuickPick(items, {
+          canPickMany: false,
+          title: vscode.l10n.t('Workspace Boards'),
+          placeHolder: vscode.l10n.t('Select Board'),
+        })
+      }
       if (!selected) {
         return
       }
-      const { toDisable, toEnable } = extensionDelta(boards.filter(board => previous.includes(board.id)), selected)
+      const next = selected.id ? [selected] : []
+      const { toDisable, toEnable } = extensionDelta(before, next)
       const batches = [[disable, toDisable], [enable, toEnable]].filter(([, ids]) => ids.length)
-      await context.workspaceState.update(selectionKey, selected.map(board => board.id))
+      await context.workspaceState.update(selectionKey, next.map(board => board.id))
       let requiresRestart = false
       let restarting = false
       try {
@@ -102,10 +115,14 @@ function activate(context) {
       busy = false
       refreshStatus()
     }
-  }))
+  }
+  context.subscriptions.push(vscode.commands.registerCommand(switchCommand, () => switchBoard(false)))
   context.subscriptions.push(status, vscode.workspace.onDidChangeWorkspaceFolders(refreshStatus))
   refreshStatus()
   status.show()
+  if (vscode.workspace.workspaceFolders?.length && savedBoards(getSelection()).length > 1) {
+    return switchBoard(true)
+  }
 }
 
 module.exports = { activate, extensionDelta }

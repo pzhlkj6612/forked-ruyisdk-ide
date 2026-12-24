@@ -13,10 +13,12 @@ const load = compileFunction(fs.readFileSync(path.join(dir, manifest.main), 'utf
 const zh = require(path.join(dir, manifest.l10n, 'bundle.l10n.zh-cn.json'))
 const enable = 'workbench.extensions.enableExtensionInWorkspace'
 const disable = 'workbench.extensions.disableExtensionInWorkspace'
-const ids = ['kendryte747.canmv-vscode', 'ms-pyright.pyright']
+const canmvIds = ['kendryte747.canmv-vscode', 'ms-pyright.pyright']
+const sm10Ids = ['eclipse-cdt.cdt-gdb-vscode', 'jmwerk.sftpresso']
+const byId = id => items => items.find(item => item.id === id)
 
 function fixture(selection = [], workspaceFolders = [{}]) {
-  const f = { selection, events: [], picks: 0, commands: [enable, disable], pick: items => items, result: () => ({ requiresRestart: false }) }
+  const f = { selection, events: [], picks: 0, commands: [enable, disable], pick: byId('canmv-k230'), result: () => ({ requiresRestart: false }) }
   const status = {
     show() {
       this.visible = true
@@ -24,6 +26,11 @@ function fixture(selection = [], workspaceFolders = [{}]) {
     dispose() {},
   }
   const api = {
+    ThemeIcon: class {
+      constructor(id) {
+        this.id = id
+      }
+    },
     StatusBarAlignment: { Left: 1, Right: 2 },
     workspace: {
       workspaceFolders,
@@ -55,7 +62,7 @@ function fixture(selection = [], workspaceFolders = [{}]) {
       },
       showQuickPick(items, options) {
         f.picks++
-        assert.equal(options.canPickMany, true)
+        assert.equal(options.canPickMany, false)
         return f.pick(items)
       },
       showInformationMessage: msg => f.events.push(['info', msg]),
@@ -72,7 +79,7 @@ function fixture(selection = [], workspaceFolders = [{}]) {
     return api
   })
   const subscriptions = []
-  mod.exports.activate({
+  f.ready = mod.exports.activate({
     subscriptions,
     workspaceState: {
       get(key) {
@@ -123,14 +130,19 @@ test('startup shows the saved board before the picker is opened', () => {
 
 test('select, reopen and clear, preserving state across a canceled final restart response', async () => {
   const f = fixture()
-  assert.match(f.status.text, /Select Boards/)
+  assert.match(f.status.text, /Select Board/)
+  f.pick = (items) => {
+    assert.deepEqual(items.map(item => item.label), ['CanMV K230', 'Banana Pi BPI-SM10'])
+    return items[0]
+  }
   await f.run()
-  assert.deepEqual(f.events.splice(0), [['persist', ['canmv-k230']], [enable, ids, false]])
+  assert.deepEqual(f.events.splice(0), [['persist', ['canmv-k230']], [enable, canmvIds, false]])
   assert.match(f.status.text, /Board: CanMV K230/)
-  f.pick = ([board]) => {
-    assert.equal(board.label, 'CanMV K230')
-    assert.equal(board.picked, true)
-    return []
+  f.pick = (items) => {
+    assert.deepEqual(items.map(item => item.label), ['CanMV K230', 'Banana Pi BPI-SM10', 'Clear Board Selection'])
+    assert.equal(items[2].description, 'Disable board extensions in this workspace')
+    assert.equal(items[0].iconPath.id, 'check')
+    return items[2]
   }
   f.result = (restart) => {
     if (restart) {
@@ -139,9 +151,31 @@ test('select, reopen and clear, preserving state across a canceled final restart
     return { requiresRestart: true }
   }
   await f.run()
-  assert.deepEqual(f.events, [['persist', []], [disable, ids, false], [disable, ids, true]])
+  assert.deepEqual(f.events, [['persist', []], [disable, canmvIds, false], [disable, canmvIds, true]])
   assert.deepEqual(f.selection, [])
-  assert.match(f.status.text, /Select Boards/)
+  assert.match(f.status.text, /Select Board/)
+})
+
+test('switching boards disables the previous group before enabling its replacement', async () => {
+  const f = fixture()
+  f.pick = byId('bpi-sm10')
+  await f.run()
+  assert.deepEqual(f.events.splice(0), [['persist', ['bpi-sm10']], [enable, sm10Ids, false]])
+  assert.match(f.status.text, /Board: Banana Pi BPI-SM10/)
+  assert.match(f.status.tooltip, /Banana Pi BPI-SM10/)
+
+  f.pick = byId('canmv-k230')
+  await f.run()
+  assert.deepEqual(f.events, [['persist', ['canmv-k230']], [disable, sm10Ids, false], [enable, canmvIds, false]])
+  assert.match(f.status.text, /Board: CanMV K230/)
+})
+
+test('startup keeps the first supported saved board and disables the others', async () => {
+  const f = fixture(['retired-board', 'bpi-sm10', 'canmv-k230'])
+  await f.ready
+  assert.equal(f.picks, 0)
+  assert.deepEqual(f.events, [['persist', ['bpi-sm10']], [disable, canmvIds, false]])
+  assert.match(f.status.text, /Board: Banana Pi BPI-SM10/)
 })
 
 test('empty window and missing commands leave workspace untouched', async () => {
@@ -151,7 +185,7 @@ test('empty window and missing commands leave workspace untouched', async () => 
   assert.equal(f.status.command, 'vscode.openFolder')
   await f.run()
   f.setFolders([{}])
-  assert.match(f.status.text, /Select Boards/)
+  assert.match(f.status.text, /Select Board/)
   assert.equal(f.status.command, 'ruyi.board.switch')
   f.commands = [enable]
   await f.run()
@@ -185,11 +219,11 @@ for (const finalRestart of [false, true]) {
     }
     await f.run()
     assert.deepEqual(f.selection, [])
-    assert.match(f.status.text, /Select Boards/)
+    assert.match(f.status.text, /Select Board/)
     assert.match(f.events.at(-1)[1], /Board switch failed: .*command failed/)
     f.events.length = 0
     f.result = () => ({ requiresRestart: false })
     await f.run()
-    assert.deepEqual(f.events, [['persist', ['canmv-k230']], [enable, ids, false]])
+    assert.deepEqual(f.events, [['persist', ['canmv-k230']], [enable, canmvIds, false]])
   })
 }
