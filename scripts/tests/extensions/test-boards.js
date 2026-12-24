@@ -170,6 +170,12 @@ test('switching boards disables the previous group before enabling its replaceme
   assert.match(f.status.text, /Board: CanMV K230/)
 })
 
+test('startup with one saved board leaves extension enablement unchanged', async () => {
+  const f = fixture(['canmv-k230'])
+  await f.ready
+  assert.deepEqual(f.events, [])
+})
+
 test('startup keeps the first supported saved board and disables the others', async () => {
   const f = fixture(['retired-board', 'bpi-sm10', 'canmv-k230'])
   await f.ready
