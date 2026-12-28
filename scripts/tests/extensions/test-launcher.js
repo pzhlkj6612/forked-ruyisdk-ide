@@ -11,10 +11,22 @@ const crypto = require('node:crypto')
 const { spawnSync } = require('node:child_process')
 const {
   RUYI_PATH_MODULE, RUYI_PATH_SOURCE,
-  patchStartupDefault, patchAboutVersion, patchRuyiPath, patchShellEnvRuyiPath, patchInstallation,
+  patchStartupDefault, patchAboutVersion, patchRuyiPath, patchShellEnvRuyiPath, patchInstallation, patchLocale,
 } = require('../../release/patch-startup-default')
 const { RUYI_DIR } = require('../../release/package-branding')
 const config = require('../../../config/release.json')
+const { defaultDisabledFixture } = require('../scripts/test-default-disabled')
+const { enablementCommandsFixture } = require('../scripts/test-enablement-commands')
+const localeFixture = require('../scripts/locale-fixture')
+
+test('Chinese is the fallback after command-line and saved locales', () => {
+  const patched = patchLocale(localeFixture)
+  const locale = vm.runInNewContext(patched.split('\nimport')[0] + ';locale')
+  assert.equal(locale({}, {}), 'zh-cn')
+  assert.equal(locale({ locale: 'en' }, {}), 'en')
+  assert.equal(locale({ locale: 'en' }, { locale: 'FR' }), 'fr')
+  assert.throws(() => patchLocale(patched), /Expected one locale/)
+})
 
 const launcher = path.resolve(__dirname, '../../../extensions/launcher')
 
@@ -194,14 +206,15 @@ test('patched bootstrap exposes only the dedicated ruyi directory across spawns 
 
 function installation(root) {
   const workbench = 'vs/workbench/workbench.desktop.main.js'
-  const source = '"workbench.startupEditor":{type:"string",default:"welcomePage"};let t=i.version;i.target?t=`${t} (${i.target} setup)`:i.darwinUniversalAssetId&&(t=`${t} (Universal)`)'
+  const source = '"workbench.startupEditor":{type:"string",default:"welcomePage"};let t=i.version;i.target?t=`${t} (${i.target} setup)`:i.darwinUniversalAssetId&&(t=`${t} (Universal)`);'
+    + defaultDisabledFixture + enablementCommandsFixture
   const bootstrap = 'globalThis._VSCODE_FILE_ROOT=import.meta.dirname;var D=void 0;'
-  const main = `${bootstrap}function NI(t,$){delete $.XDG_RUNTIME_DIR,t.trace("getUnixShellEnvironment#result",$)}`
+  const main = `${bootstrap}${localeFixture}function NI(t,$){delete $.XDG_RUNTIME_DIR,t.trace("getUnixShellEnvironment#result",$)}`
   fs.mkdirSync(path.join(root, 'out/vs/workbench'), { recursive: true })
   fs.writeFileSync(path.join(root, 'out', workbench), source)
   fs.writeFileSync(path.join(root, 'out/bootstrap-fork.js'), bootstrap)
   fs.writeFileSync(path.join(root, 'out/cli.js'), bootstrap)
-  fs.writeFileSync(path.join(root, 'out/main.js'), main)
+  fs.writeFileSync(path.join(root, 'out/mainImpl.js'), main)
   fs.writeFileSync(path.join(root, 'out/other.js'), 'unchanged')
   const hash = content => crypto.createHash('sha256').update(content).digest('base64').replace(/=+$/, '')
   const product = { nameShort: 'RuyiSDK IDE', checksums: { [workbench]: hash(source), 'other.js': hash('unchanged') } }
@@ -220,12 +233,12 @@ test('intentional patch updates only its checksum and preserves integrity checki
     fs.readFileSync(path.join(root, 'out', RUYI_PATH_MODULE), 'utf8'),
     fs.readFileSync(RUYI_PATH_SOURCE, 'utf8'),
   )
-  for (const file of ['bootstrap-fork.js', 'cli.js', 'main.js']) {
+  for (const file of ['bootstrap-fork.js', 'cli.js', 'mainImpl.js']) {
     const content = fs.readFileSync(path.join(root, 'out', file), 'utf8')
     assert.ok(content.includes(`from"./${RUYI_PATH_MODULE}"`))
     assert.match(content, /_RUYISDK_APPEND_RUYI_PATH/)
   }
-  assert.match(fs.readFileSync(path.join(root, 'out/main.js'), 'utf8'), /_RUYISDK_APPEND_RUYI_PATH\?\.\(\$\)/)
+  assert.match(fs.readFileSync(path.join(root, 'out/mainImpl.js'), 'utf8'), /_RUYISDK_APPEND_RUYI_PATH\?\.\(\$\)/)
   assert.equal(updated.checksums[workbench], hash(Buffer.from(patched)))
   assert.notEqual(updated.checksums[workbench], product.checksums[workbench])
   assert.equal(updated.checksums['other.js'], product.checksums['other.js'])

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 'use strict'
+const localeFixture = require('./locale-fixture')
 
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -20,7 +21,7 @@ const {
 const { createArchive } = require('../../release/package')
 const { sha256 } = require('../../release/utils')
 const {
-  validateExtensions, patchSeries, isPatched, extensionAsset, verifyExtension, installExtensions,
+  validateExtensions, defaultDisabledExtensions, patchSeries, isPatched, extensionAsset, verifyExtension, installExtensions,
 } = require('../../release/package-extensions')
 const { RUYI_DIR, patchProduct, replaceLauncher, installRuyi, overlay, rebrand } = require('../../release/package-branding')
 const { RUYI_PATH_MODULE, RUYI_PATH_SOURCE } = require('../../release/patch-startup-default')
@@ -28,6 +29,8 @@ const { OUT_DIR: ICONS_DIR, generateIcons } = require('../../release/generate-ic
 const { validateReleaseRequest, check, verifyArtifacts, releaseNotes } = require('../../release/release')
 const { download, clone } = require('../../release/prepare-inputs')
 const config = require('../../../config/release.json')
+const { defaultDisabledFixture } = require('./test-default-disabled')
+const { enablementCommandsFixture } = require('./test-enablement-commands')
 const metadata = require('../../../config/product-overrides.json')
 
 const RELEASE_DIR = path.resolve(__dirname, '../../release')
@@ -52,10 +55,20 @@ function nativeHeader(target) {
 test('pinned resources and extension resource references are provider-neutral', () => {
   assert.deepEqual(validateExtensions().map(extension => extension.id), [
     'kendryte747.canmv-vscode', 'RuyiSDK.ruyisdk-vscode-extension', 'ms-pyright.pyright',
+    'MS-CEINTL.vscode-language-pack-zh-hans', 'llvm-vs-code-extensions.vscode-clangd',
+    'eclipse-cdt.cdt-gdb-vscode', 'jmwerk.sftpresso',
+    'jeanp413.open-remote-ssh', 'saoudrizwan.claude-dev',
   ])
-  assert.equal(validateResources().length, 12)
+  assert.equal(validateResources().length, 18)
   assert.equal(validateRuyi().version, config.ruyi.version)
   const [source, prebuilt] = config.extensions
+  for (const defaultDisabled of [true, false, undefined]) {
+    assert.doesNotThrow(() => validateExtensions([{ ...prebuilt, defaultDisabled }]))
+  }
+  for (const defaultDisabled of ['true', 1, null]) {
+    assert.throws(() => validateExtensions([{ ...prebuilt, defaultDisabled }]), /boolean defaultDisabled/)
+  }
+  assert.deepEqual(defaultDisabledExtensions([source, { ...source, id: source.id.toUpperCase() }, prebuilt]), [source.id])
   assert.equal(resourceById(source.resource).type, 'git')
   assert.match(extensionAsset(source), new RegExp(resourceById(source.resource).commit))
   assert.equal(resourceById(prebuilt.resource).type, 'file')
@@ -245,17 +258,19 @@ test('release matrix maps all six targets to configured file resources', () => {
     assert.equal(path.basename(input.path).endsWith('.tar.gz'), target.platform === 'linux')
     assert.match(input.sha256, /^[a-f0-9]{64}$/)
     assert.equal(resourcePath(input), path.resolve(path.join(__dirname, '../../..'), input.path))
-    assert.equal(archiveRoot(target, '1.2.3-ruyi.1'), `ruyisdk-ide-${target.platform}-${target.arch}-1.2.3-ruyi.1`)
-    assert.ok(outputAsset(target, '1.2.3-ruyi.1').includes('1.2.3-ruyi.1'))
+    assert.equal(archiveRoot(target, '1.2.3-beta.1'), `ruyisdk-ide-${target.platform}-${target.arch}-1.2.3-beta.1`)
+    assert.ok(outputAsset(target, '1.2.3-beta.1').includes('1.2.3-beta.1'))
   }
   assert.equal(outputAsset(TARGETS[0], '1.2.3'), 'ruyisdk-ide-darwin-arm64-1.2.3-unsigned.dmg')
 })
 
-test('release version cannot inject paths, flags or shell syntax', () => {
-  for (const value of ['1.2.3', '1.135.06055-ruyi.1']) {
+test('release versions must be stable or numbered betas', () => {
+  for (const value of ['1.2.3', '0.0.0-beta.0', '0.3.2799-beta.12']) {
     assert.equal(validateVersion(value), value)
   }
-  for (const value of ['', '../1.2.3', '--draft', 'v1.2.3', '1.2.3;echo', '1.2.3\n', undefined]) {
+  for (const value of ['', '../1.2.3', '--draft', 'v1.2.3', '1.2.3;echo', '1.2.3\n', undefined,
+    '01.2.3', '1.02.3', '1.2.03', '1.2.3-beta', '1.2.3-beta.01', '1.2.3-beta.x', '1.2.3-beta.1.2',
+    '1.2.3-rc.1', '1.2.3-ruyi.1', '1.2.3+build', '1.2.3-BETA.1']) {
     assert.throws(() => validateVersion(value), /Invalid release version/)
   }
 })
@@ -272,12 +287,13 @@ test('checksum files must contain one valid hash for the requested asset', () =>
 
 test('product identity is isolated without losing licenses, remote downloads or extension updates', () => {
   const product = {
-    builtInExtensionsEnabledWithAutoUpdates: ['existing', 'RuyiSDK.ruyisdk-vscode-extension'],
+    builtInExtensionsEnabledWithAutoUpdates: ['existing', 'RuyiSDK.ruyisdk-vscode-extension', 'MS-PYRIGHT.Pyright'],
     updateUrl: 'https://upstream.invalid/update',
     win32x64AppId: 'upstream-installer-id',
     win32arm64UserAppId: 'upstream-user-installer-id',
     licenseUrl: 'https://upstream.invalid/LICENSE',
     serverDownloadUrlTemplate: 'https://upstream.invalid/server',
+    serverApplicationName: 'codium-server',
     checksums: { file: 'hash' },
   }
   const result = patchProduct(product)
@@ -290,9 +306,15 @@ test('product identity is isolated without losing licenses, remote downloads or 
   assert.equal(result.win32arm64UserAppId, undefined)
   assert.equal(result.licenseUrl, 'https://upstream.invalid/LICENSE')
   assert.equal(result.serverDownloadUrlTemplate, 'https://upstream.invalid/server')
+  assert.equal(result.serverApplicationName, 'codium-server')
+  assert.equal(result.serverDataFolderName, '.ruyisdk-ide-server')
   assert.deepEqual(result.checksums, { file: 'hash' })
   assert.deepEqual(result.builtInExtensionsEnabledWithAutoUpdates,
-    ['existing', 'RuyiSDK.ruyisdk-vscode-extension', 'ms-pyright.pyright'])
+    ['existing', 'RuyiSDK.ruyisdk-vscode-extension', 'MS-CEINTL.vscode-language-pack-zh-hans',
+      'llvm-vs-code-extensions.vscode-clangd', 'jeanp413.open-remote-ssh', 'saoudrizwan.claude-dev'])
+  assert.deepEqual(result.defaultDisabledExtensions, [
+    'kendryte747.canmv-vscode', 'ms-pyright.pyright', 'eclipse-cdt.cdt-gdb-vscode', 'jmwerk.sftpresso',
+  ])
   assert.throws(() => patchProduct({}), /Expected builtInExtensions/)
 })
 
@@ -412,14 +434,15 @@ test('shared overlay patches integrity and bundles the home launcher for all pla
     for (const name of iconNames) {
       fs.writeFileSync(path.join(app, 'out/media', name), '<svg>upstream logo</svg>')
     }
-    const source = '"workbench.startupEditor":{type:"string",default:"welcomePage"};let t=i.version;i.target?t=`${t} (${i.target} setup)`:i.darwinUniversalAssetId&&(t=`${t} (Universal)`)'
+    const source = '"workbench.startupEditor":{type:"string",default:"welcomePage"};let t=i.version;i.target?t=`${t} (${i.target} setup)`:i.darwinUniversalAssetId&&(t=`${t} (Universal)`);'
+      + defaultDisabledFixture + enablementCommandsFixture
     const bootstrap = 'globalThis._VSCODE_FILE_ROOT=import.meta.dirname;var D=void 0;'
-    const main = `${bootstrap}function NI(t,$){delete $.XDG_RUNTIME_DIR,t.trace("getUnixShellEnvironment#result",$)}`
+    const main = `${bootstrap}${localeFixture}function NI(t,$){delete $.XDG_RUNTIME_DIR,t.trace("getUnixShellEnvironment#result",$)}`
     const workbench = 'vs/workbench/workbench.desktop.main.js'
     fs.writeFileSync(path.join(app, 'out', workbench), source)
     fs.writeFileSync(path.join(app, 'out/bootstrap-fork.js'), bootstrap)
     fs.writeFileSync(path.join(app, 'out/cli.js'), bootstrap)
-    fs.writeFileSync(path.join(app, 'out/main.js'), main)
+    fs.writeFileSync(path.join(app, 'out/mainImpl.js'), main)
     const hash = crypto.createHash('sha256').update(source).digest('base64').replace(/=+$/, '')
     fs.writeFileSync(path.join(app, 'product.json'), JSON.stringify({
       checksums: { [workbench]: hash }, builtInExtensionsEnabledWithAutoUpdates: [],
@@ -431,16 +454,22 @@ test('shared overlay patches integrity and bundles the home launcher for all pla
     assert.notEqual(product.checksums[workbench], hash)
     const patchedWorkbench = fs.readFileSync(path.join(app, 'out', workbench), 'utf8')
     assert.match(patchedWorkbench, /default:"none"/)
+    assert.match(patchedWorkbench, /ruyisdk\.defaultDisabledExtensionsInitialized/)
+    assert.equal(product.checksums[workbench], crypto.createHash('sha256').update(patchedWorkbench).digest('base64').replace(/=+$/, ''))
     assert.ok(patchedWorkbench.includes(`\`${config.releaseVersion} (VSCodium \${i.version})\``))
     assert.equal(
       fs.readFileSync(path.join(app, 'out', RUYI_PATH_MODULE), 'utf8'),
       fs.readFileSync(RUYI_PATH_SOURCE, 'utf8'),
     )
-    for (const file of ['bootstrap-fork.js', 'cli.js', 'main.js']) {
+    for (const file of ['bootstrap-fork.js', 'cli.js', 'mainImpl.js']) {
       assert.match(fs.readFileSync(path.join(app, 'out', file), 'utf8'), /_RUYISDK_APPEND_RUYI_PATH/)
     }
     assert.equal(JSON.parse(fs.readFileSync(path.join(app, 'package.json'), 'utf8')).name, 'RuyiSDK IDE')
     assert.ok(fs.existsSync(path.join(app, 'extensions/ruyisdk-ide.home-launcher/extension.js')))
+    const boardsRoot = path.join(app, 'extensions/ruyisdk-ide.workspace-boards')
+    const boards = JSON.parse(fs.readFileSync(path.join(boardsRoot, 'package.json'), 'utf8'))
+    assert.ok(boards.contributes.commands.some(({ command }) => command === 'ruyi.board.switch'))
+    assert.ok(fs.statSync(path.join(boardsRoot, boards.main)).isFile())
     const themeRoot = path.join(app, 'extensions/ruyisdk-ide.ruyisdk-theme')
     const themeExtension = JSON.parse(fs.readFileSync(path.join(themeRoot, 'package.json'), 'utf8'))
     assert.equal(themeExtension.contributes.configurationDefaults['workbench.colorTheme'], 'RuyiSDK Dark')
@@ -583,8 +612,20 @@ test('release preflight reads saved release state without network access', () =>
   assert.equal(fs.readFileSync(outputFile, 'utf8'), `matrix=${JSON.stringify({ include: TARGETS })}\n`)
 })
 
+test('release notes warn only beta users and leave the generated changelog outside details', () => {
+  const stable = releaseNotes('1.2.3')
+  const beta = releaseNotes('1.2.3-beta.2')
+  assert.doesNotMatch(stable, /测试版|Pre-release/)
+  assert.match(beta, /^> \*\*测试版 \/ Pre-release\*\*/)
+  for (const notes of [stable, beta]) {
+    assert.match(notes, /## 安装说明.*## Installation notes.*<details>.*组件版本 \/ Component versions.*<\/details>$/s)
+  }
+})
+
 test('release notes describe configured extensions without network access', () => {
   const notes = releaseNotes()
+  assert.ok(notes.includes(`RuyiSDK IDE ${config.releaseVersion}`))
+  assert.ok(notes.includes(`VSCodium ${config.baseVersion}`))
   for (const extension of config.extensions) {
     assert.ok(notes.includes(`${extension.id} ${extension.version}`))
     if (extension.source === 'build') {

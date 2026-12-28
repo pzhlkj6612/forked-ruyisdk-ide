@@ -5,7 +5,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const AdmZip = require('adm-zip')
 const {
-  validateVersion, TARGETS, ROOT, config, writeJson, verifyArchitecture,
+  validateDependencyVersion, TARGETS, ROOT, config, writeJson, verifyArchitecture,
   resourceById, resourcePath,
 } = require('./package-utils')
 const { run } = require('./utils')
@@ -19,12 +19,15 @@ function validateExtensions(extensions = config.extensions) {
     if (!extension || !/^[\w-]+\.[\w-]+$/.test(extension.id || '')) {
       throw new Error('Invalid extension id')
     }
-    validateVersion(extension.version)
+    validateDependencyVersion(extension.version)
     const id = extension.id.toLowerCase()
     if (ids.has(id)) {
       throw new Error(`Duplicate extension id: ${extension.id}`)
     }
     ids.add(id)
+    if (extension.defaultDisabled !== undefined && typeof extension.defaultDisabled !== 'boolean') {
+      throw new Error(`Expected boolean defaultDisabled for extension ${extension.id}`)
+    }
     if (!['build', 'prebuilt'].includes(extension.source)) {
       throw new Error(`Invalid extension source: ${extension.source}`)
     }
@@ -42,6 +45,10 @@ function validateExtensions(extensions = config.extensions) {
     }
   }
   return extensions
+}
+
+function defaultDisabledExtensions(extensions = config.extensions) {
+  return [...new Set(extensions.filter(entry => entry.defaultDisabled === true).map(entry => entry.id.toLowerCase()))]
 }
 
 // Quilt-style series: patches/<extension id>/series lists NNNN-name.patch files in apply order.
@@ -204,5 +211,5 @@ function installExtensions(appRoot, build, target, cache = path.join(ROOT, '.cac
 }
 
 module.exports = {
-  validateExtensions, patchSeries, isPatched, extensionAsset, verifyExtension, prepareExtensions, installExtensions,
+  validateExtensions, defaultDisabledExtensions, patchSeries, isPatched, extensionAsset, verifyExtension, prepareExtensions, installExtensions,
 }
